@@ -96,7 +96,7 @@ Rust 1.77+ and Node 20+. `npm run dev` serves the interface in a browser against
 
 Issues and pull requests are welcome. Community profiles live in a separate repository, [openghub-community](https://github.com/Slyvan25/openghub-community), one JSON file per profile under a CC0 licence; the app's *Share…* menu exports the file for you.
 
-Please don't contribute Logitech's own files (artwork, firmware, databases): the app fetches what it needs from Logitech's public CDN at runtime, and the repository stays clean.
+Please don't contribute Logitech's own files (artwork, firmware, databases): users fetch what they need onto their own machine (see `scripts/fetch-artwork.sh`), and the repository stays clean.
 
 ## Trademarks and licence
 

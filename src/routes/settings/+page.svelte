@@ -294,7 +294,7 @@ KERNEL=="hidraw*", ATTRS{idVendor}=="046d", TAG+="uaccess"`;
     <Toggle
       checked={configStore.settings.autoFetchArtwork}
       label="Fetch artwork automatically"
-      description="Download a device's depot from Logitech the first time it is seen, as G HUB does."
+      description="Needs G HUB data imported first (see docs/lighting.md); otherwise run scripts/fetch-artwork.sh yourself, as described under Device artwork."
       onchange={(v) => save({ autoFetchArtwork: v })}
     />
   </section>
@@ -308,8 +308,9 @@ KERNEL=="hidraw*", ATTRS{idVendor}=="046d", TAG+="uaccess"`;
     </p>
     <pre>{artwork.dir || "…"}/&lt;product-id&gt;.png     e.g. c08d.png</pre>
     <p class="lede">
-      <code>scripts/fetch-artwork.sh</code> fills it in for the devices attached to this
-      machine. Currently {Object.keys(artwork.images).length} image(s) loaded.
+      To get the photos, run <code>./scripts/fetch-artwork.sh</code> from the OpenGHub
+      source folder, then press Rescan. It downloads them from Logitech's site to your own
+      machine for the devices attached to it. Currently {Object.keys(artwork.images).length} image(s) loaded.
     </p>
     <button class="ghost" onclick={() => artwork.load()}>
       <Icon name="refresh" size={14} />
