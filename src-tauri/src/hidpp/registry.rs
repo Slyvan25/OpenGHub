@@ -76,6 +76,7 @@ pub static KNOWN_DEVICES: &[KnownDevice] = &[
     rcv(0xc545, "LIGHTSPEED Receiver"),
     rcv(0xc547, "LIGHTSPEED Receiver"),
     rcv(0xc548, "LIGHTSPEED Receiver"),
+    rcv(0xc54d, "PRO LIGHTSPEED Receiver"),
     rcv(0xc52f, "Nano Receiver"),
     rcv(0xc548, "Bolt Receiver"),
 
@@ -169,6 +170,8 @@ mod tests {
     #[test]
     fn receivers_are_flagged() {
         assert!(is_receiver(0xc539));
+        // PRO LIGHTSPEED receiver (PRO X SUPERLIGHT 2, PRO X2 SUPERSTRIKE): issue #6.
+        assert!(is_receiver(0xc54d));
         assert!(!is_receiver(0xc08b));
     }
 
