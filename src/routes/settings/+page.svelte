@@ -1,4 +1,5 @@
 <script lang="ts">
+  import shippedRule from "../../../packaging/70-openghub.rules?raw";
   /** Application settings and Linux-specific setup notes. */
   import { onMount } from "svelte";
   import * as api from "$lib/api";
@@ -118,8 +119,12 @@
 
   // The filename must sort below systemd's 73-seat-late.rules, which is what
   // actually applies the ACL for a uaccess-tagged device.
+  // The rule lines as shipped (comments dropped), so this never drifts from the file.
   const udevRule = `# /etc/udev/rules.d/70-openghub.rules
-KERNEL=="hidraw*", ATTRS{idVendor}=="046d", TAG+="uaccess"`;
+${shippedRule
+  .split("\n")
+  .filter((l) => l.trim() && !l.startsWith("#"))
+  .join("\n")}`;
 
   async function copyRule() {
     try {

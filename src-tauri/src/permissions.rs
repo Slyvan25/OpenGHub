@@ -51,6 +51,22 @@ pub fn status() -> UdevRuleStatus {
     }
 }
 
+/// The root shell script `install` runs: write this build's rule, drop the
+/// stale one, reload udev and re-trigger hidraw, uinput and input nodes.
+fn install_script() -> String {
+    let encoded = base64_encode(RULE.as_bytes());
+    format!(
+        "printf '%s' '{encoded}' | base64 -d > '{dst}' && chmod 0644 '{dst}' && rm -f '{stale}' && \
+         udevadm control --reload-rules && \
+         udevadm trigger --action=add --subsystem-match=hidraw && \
+         udevadm trigger --action=add --subsystem-match=misc --attr-match=name=uinput && \
+         udevadm trigger --action=change --subsystem-match=input; \
+         true",
+        dst = RULE_PATH,
+        stale = STALE_RULE_PATH,
+    )
+}
+
 /// Everything that needs root, done in one authentication: install the rule,
 /// drop the stale one, reload udev and re-trigger the nodes so the ACL is
 /// applied to devices that are already plugged in.
@@ -60,16 +76,7 @@ pub fn install() -> Result<UdevRuleStatus> {
     }
     // The rule travels inline, base64-encoded: no temp file, so this works
     // from inside a Flatpak sandbox (whose /tmp the host cannot see) too.
-    let encoded = base64_encode(RULE.as_bytes());
-    let script = format!(
-        "printf '%s' '{encoded}' | base64 -d > '{dst}' && chmod 0644 '{dst}' && rm -f '{stale}' && \
-         udevadm control --reload-rules && \
-         udevadm trigger --action=add --subsystem-match=hidraw && \
-         udevadm trigger --action=add --subsystem-match=misc --attr-match=name=uinput; \
-         true",
-        dst = RULE_PATH,
-        stale = STALE_RULE_PATH,
-    );
+    let script = install_script();
     let out = crate::sandbox::host_command("pkexec", &[])
         .args(["sh", "-c", &script])
         .output()
@@ -112,6 +119,14 @@ fn normalise(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rule_covers_logitech_input_event_nodes() {
+        // MR recording reads, and software Game Mode grabs, the keyboard's
+        // evdev node; without this line both fail with EACCES.
+        assert!(RULE.lines().any(|l| l.starts_with("SUBSYSTEM==\"input\", KERNEL==\"event*\", ATTRS{idVendor}==\"046d\", TAG+=\"uaccess\"")));
+        assert!(install_script().contains("--subsystem-match=input"), "existing nodes must be re-triggered");
+    }
 
     #[test]
     fn shipped_rule_has_both_lines_and_the_right_number() {
