@@ -9,7 +9,7 @@ by default — on most distributions `/dev/hidraw*` is `root:root 0600`.
 
 **The app does this for you.** On launch OpenGHub checks `/etc/udev/rules.d/70-openghub.rules`
 against the rule it was built with; if it is missing or out of date (older builds shipped a
-`99-` file, and the rule has since grown a `/dev/uinput` line) it offers to install it. The
+`99-` file, and the rule has since grown `/dev/uinput` and Logitech input-node lines) it offers to install it. The
 install runs through polkit (`pkexec`), so your desktop shows its own password prompt and the
 app never handles the password; it writes the rule, removes a stale `99-openghub.rules`,
 reloads udev and re-triggers the nodes, then rescans. "Not now" skips it for this launch,
@@ -20,8 +20,17 @@ way. Without polkit, or by hand:
 sudo cp packaging/70-openghub.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
 sudo udevadm trigger --action=add --subsystem-match=hidraw
+sudo udevadm trigger --action=change --subsystem-match=input
 # then unplug and reconnect the device (or its receiver)
 ```
+
+Besides `hidraw` and `/dev/uinput`, the rule opens the **input event nodes of Logitech
+devices** (`/dev/input/event*` under vendor `046d`, and nothing else). MR macro recording
+reads the keyboard's keystrokes there, and software Game Mode and the G915 X's F13–F21
+G-keys grab the keyboard (`EVIOCGRAB`) and forward the remaining keys through uinput.
+Without it both fail with a permission error. The trade-off: any program in your desktop
+session can read what is typed on that Logitech keyboard, the same access those features
+need. Other keyboards stay private.
 
 The `70-` prefix is load-bearing. `TAG+="uaccess"` grants nothing by itself — systemd's
 `/usr/lib/udev/rules.d/73-seat-late.rules` is what applies the ACL, and it does so with

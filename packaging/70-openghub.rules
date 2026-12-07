@@ -4,6 +4,7 @@
 #   sudo cp packaging/70-openghub.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload-rules
 #   sudo udevadm trigger --action=add --subsystem-match=hidraw
+#   sudo udevadm trigger --action=change --subsystem-match=input
 # then unplug and reconnect the device (or its receiver).
 #
 # THE FILENAME NUMBER MATTERS. `TAG+="uaccess"` does not itself grant anything:
@@ -22,3 +23,7 @@
 KERNEL=="hidraw*", ATTRS{idVendor}=="046d", TAG+="uaccess"
 # The force-feedback driver for racing wheels creates a virtual wheel on uinput.
 KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
+# The input event nodes of Logitech devices only: MR macro recording reads the
+# keyboard's keystrokes, and software Game Mode / F-key G-keys grab it
+# (EVIOCGRAB) and forward the rest through uinput. Other keyboards stay private.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", TAG+="uaccess"
