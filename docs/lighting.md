@@ -63,6 +63,43 @@ later than 0x8070's) and sets them with `setRgbClusterEffect`, whose payload mat
   intensity) and ripple (`0x0b`, colour and a 2–200 ms rate). Only the horizontal wave direction
   (`1`) is confirmed so far.
 
+### Saturation effects and device-level effects (G316 X 98)
+
+The G316 X 98 (`c36b`) has `0x8071` and `0x8081`, with zone 0 "Primary" (the keys) and zone 1
+"Combined" (a 30-LED light bar). Instead of the classic cycle, wave and ripple it offers forms
+with a saturation byte: `0x15` cycle, `0x16` wave and `0x17` ripple (zone 0 only). G HUB calls
+them COLOR_CYCLE_S, COLORWAVE_S and RIPPLE_S. Their unions match Solaar's table:
+
+| Effect | Union (10 bytes) |
+|---|---|
+| `0x15` cycle | `[_, sat, _, _, _, _, period_hi, period_lo, intensity, _]` |
+| `0x16` wave | as cycle, plus `direction` at byte 9 |
+| `0x17` ripple | `[r, g, b, sat, _, _, period_hi, period_lo, _, _]` |
+
+`write_lighting` falls back to the saturation form, at saturation 255, when a zone lacks the
+classic id, so Cycle, Colour wave and Ripple work without new UI.
+
+The keyboard also lists *device-level* effects, set on cluster `0xff` and read with
+`getInfo [0xff, i, 0]`: `0x0c 0x13 0x16 0x17 0x18 0x19`. USB captures of G HUB show it sets
+the wave and the ripple there, once, rather than per zone:
+
+```
+wave:   setRgbClusterEffect [0xff, 2, 00 ff 00 00 00 00 13 88 64 01, 1]   sat 255, 5000 ms, dir 1
+ripple: setRgbClusterEffect [0xff, 3, 88 88 88 ff 00 00 00 14 00 00, 1]   #888888, sat 255, 20
+```
+
+Set per zone instead, the wave on the keys makes a few keys (Esc, Q, A) flash other colours,
+and the ripple does not look like G HUB's. So `write_lighting` sends a wave or a ripple to
+`0xff` whenever the device lists it there; cycle stays per zone, as G HUB sends it. On this
+keyboard the ripple's colour is the background: the keyboard rests in it and the ripples run
+over it, so the UI labels it "Background" for zones with `0x17`, and Ripple starts at G HUB's
+period of 20.
+
+Other observations: G HUB takes software control with `[1, 3, 3]`. Handing control back
+(`[1, 0, 0]`) returns the keyboard to its firmware default (a centred blue/pink wave), and
+effect writes are then refused with error 5. `0x0c 0x13 0x18 0x19` are not decoded yet.
+`cargo run --example rgbeffects` dumps any `0x8071` device's zone and effect table.
+
 ## Per-key lighting, animations and command lighting
 
 `0x8081` sets individual keys: fn 1 takes up to four `[led, r, g, b]`, fn 6 one colour and up to

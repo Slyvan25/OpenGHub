@@ -35,6 +35,11 @@
     0x0a: "breathing",
     0x04: "wave",
     0x0b: "ripple",
+    // Saturation forms on newer keyboards (G316 X 98); the backend picks
+    // whichever form the zone has.
+    0x15: "cycle",
+    0x16: "wave",
+    0x17: "ripple",
   };
 
   /**
@@ -119,7 +124,8 @@
   const available = $derived([
     ...(zoneInfo?.effects ?? [0x00, 0x01, 0x03, 0x0a])
       .map((id) => EFFECT_BY_ID[id])
-      .filter((name): name is LightEffectName => !!name),
+      .filter((name): name is LightEffectName => !!name)
+      .filter((name, i, all) => all.indexOf(name) === i),
     ...(keyMap ? (["freestyle", "animation"] as LightEffectName[]) : []),
     ...(keyMap && configStore.active?.applicationId ? (["commands"] as LightEffectName[]) : []),
     ...SOFTWARE,
@@ -258,19 +264,35 @@
     void apply(activeZone);
   }
 
+  const RIPPLE_DEFAULT_MS = 20;
+  /**
+   * Keyboards with the saturation ripple (0x17, the G316 X 98) light the
+   * whole keyboard in the chosen colour and ripple over it; the classic one
+   * (0x0b) ripples in the colour over dark keys.
+   */
+  const rippleOnBackground = $derived(zones.some((z) => z.effects.includes(0x17)));
+
   /** Freestyle is keyboard-wide: choosing it, or leaving it, moves every zone. */
   function setEffect(effect: LightEffectName) {
     const wide = (e: LightEffectName) => e === "freestyle" || e === "animation" || e === "commands";
     const wasWide = wide(current.effect);
+    // A rate left over from another effect is far past the ripple's range,
+    // which the keyboard would clamp to its slowest; start at G HUB's 20 ms.
+    const fitRate = (l: LightingSettings) =>
+      effect === "ripple" && (l.rateMs < 2 || l.rateMs > 200) ? { rateMs: RIPPLE_DEFAULT_MS } : {};
     if (wide(effect) || wasWide) {
-      byZone = Object.fromEntries(Object.entries(byZone).map(([z, l]) => [z, { ...l, effect }]));
+      byZone = Object.fromEntries(Object.entries(byZone).map(([z, l]) => [z, { ...l, effect, ...fitRate(l) }]));
       if (!wide(effect)) {
-        // Every zone gets the new effect, not only the one in view.
-        void Promise.all(zones.map((z) => apply(z.index)));
+        // Reapplying the profile stops the animation OpenGHub was playing on
+        // the keys; then every zone gets the new effect, not only the one in view.
+        void persist()
+          .then(() => api.reapplyLighting())
+          .then(() => Promise.all(zones.map((z) => apply(z.index))))
+          .catch((e) => ui.toast(api.errorMessage(e), "error"));
         return;
       }
     } else {
-      update({ effect });
+      update({ effect, ...fitRate(current) });
     }
     void apply(activeZone);
   }
@@ -622,7 +644,7 @@
 
       {#if current.effect === "fixed" || current.effect === "breathing" || current.effect === "ripple" || current.effect === "freestyle" || current.effect === "animation" || current.effect === "commands"}
         <div class="field">
-          <span class="label">Colour</span>
+          <span class="label">{current.effect === "ripple" && rippleOnBackground ? "Background" : "Colour"}</span>
           <ColorWheel
             value={current.color}
             {swatches}
