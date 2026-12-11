@@ -173,6 +173,69 @@ pub fn parse_directory(sector0: &[u8]) -> Vec<ProfileEntry> {
     out
 }
 
+/// The factory profiles live in read-only sectors from here up: a directory at
+/// `0x0100` in the same format as sector 0, pointing at `0x0101`, `0x0102`…
+/// They carry no CRC (a G502 X stores `ffff`), so they are read unverified.
+pub const ROM_DIRECTORY: u16 = 0x0100;
+
+/// Builds a sector-0 directory listing `entries`, terminated as the device
+/// writes it (`ff ff 00 00`) and padded with `0xff`. The CRC is left to
+/// [`write_sector`].
+pub fn build_directory(entries: &[ProfileEntry], size: usize) -> Vec<u8> {
+    let mut out = vec![0xffu8; size];
+    let mut at = 0;
+    for e in entries {
+        let [h, l] = e.sector.to_be_bytes();
+        out[at..at + 4].copy_from_slice(&[h, l, e.enabled as u8, 0x00]);
+        at += 4;
+    }
+    out[at..at + 4].copy_from_slice(&[0xff, 0xff, 0x00, 0x00]);
+    out
+}
+
+/// The profile directory the device is running from, and whether it is the
+/// factory one in ROM (sector 0 never written, as on a G502 X fresh from the
+/// box or after a reset).
+pub fn active_directory(h: &mut Handle, info: &OnboardInfo) -> Result<(Vec<ProfileEntry>, bool)> {
+    let size = info.sector_size as usize;
+    let sector0 = read_sector(h, 0, size, true)?;
+    if !is_erased(&sector0) {
+        return Ok((parse_directory(&sector0), false));
+    }
+    let rom = read_sector(h, ROM_DIRECTORY, size, false)?;
+    Ok((parse_directory(&rom), true))
+}
+
+/// Makes the user flash writable when it has never been written: copies each
+/// factory profile into sectors 1, 2, … (sealed with a CRC) and writes a
+/// directory pointing at them, which is what G HUB does on first use. Does
+/// nothing when sector 0 already holds a directory. Returns whether it wrote.
+pub fn seed_from_rom(h: &mut Handle, info: &OnboardInfo) -> Result<bool> {
+    let size = info.sector_size as usize;
+    let (rom, from_rom) = active_directory(h, info)?;
+    if !from_rom {
+        return Ok(false);
+    }
+    // Macros are packed from the top of memory down (`macro_sector_for`), one
+    // sector per profile; the copies must stay below them.
+    let room = (info.sector_count as usize).saturating_sub(1) / 2;
+    let count = rom.len().min(info.profile_count.max(1) as usize).min(room);
+    if count == 0 {
+        return Err(Error::other("onboard memory is blank and the device lists no factory profile"));
+    }
+    log::info!("onboard memory is blank: copying {count} factory profile(s) into flash");
+    let mut entries = Vec::with_capacity(count);
+    for (i, entry) in rom.iter().take(count).enumerate() {
+        let data = read_sector(h, entry.sector, size, false)?;
+        let sector = i as u16 + 1;
+        write_sector(h, sector, &data)?;
+        entries.push(ProfileEntry { sector, enabled: entry.enabled });
+    }
+    // The directory last: until it exists the device keeps using ROM.
+    write_sector(h, 0, &build_directory(&entries, size))?;
+    Ok(true)
+}
+
 /// A button binding, decoded from its 4-byte descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -860,6 +923,24 @@ mod tests {
         let m = Button::Macro { sector: 2, offset: 0x0040 };
         assert_eq!(m.encode(), [0x00, 0x02, 0x00, 0x40]);
         assert_eq!(Button::decode(m.encode()), m);
+    }
+
+    #[test]
+    fn rom_directory_parses_and_seeds_a_user_directory() {
+        // The ROM directory of a G502 X (sector 0x0100), as read.
+        let mut rom = vec![0xffu8; 255];
+        rom[..8].copy_from_slice(&[0x01, 0x01, 0x01, 0xff, 0x01, 0x02, 0x01, 0xff]);
+        let entries = parse_directory(&rom);
+        assert_eq!(entries.iter().map(|e| (e.sector, e.enabled)).collect::<Vec<_>>(), [(0x0101, true), (0x0102, true)]);
+
+        // Copied to sectors 1 and 2, the directory reads back like the one a
+        // G502 LIGHTSPEED keeps in sector 0.
+        let user = [ProfileEntry { sector: 1, enabled: true }, ProfileEntry { sector: 2, enabled: true }];
+        let dir = build_directory(&user, 255);
+        assert_eq!(&dir[..12], &[0x00, 0x01, 0x01, 0x00, 0x00, 0x02, 0x01, 0x00, 0xff, 0xff, 0x00, 0x00]);
+        assert!(dir[12..].iter().all(|b| *b == 0xff));
+        let back = parse_directory(&dir);
+        assert_eq!(back.iter().map(|e| (e.sector, e.enabled)).collect::<Vec<_>>(), [(1, true), (2, true)]);
     }
 
     #[test]

@@ -624,7 +624,15 @@ pub fn write_dpi(h: &mut Handle, sensor: u8, requested: u16) -> Result<u16> {
     let [hi, lo] = target.to_be_bytes();
     let idx = h.feature_index(dpi::ID)?;
     with_host_mode(h, |h| {
-        h.call(idx, dpi::FN_SET_SENSOR_DPI, &[sensor, hi, lo], ReportKind::Short)
+        let params = [sensor, hi, lo];
+        match h.call(idx, dpi::FN_SET_SENSOR_DPI, &params, ReportKind::Short) {
+            // A G502 X (0x2201 v2) refuses the set as a short report with
+            // "invalid argument" and takes the very same bytes as a long one.
+            Err(Error::Protocol(e)) if e.is_invalid_argument() => {
+                h.call(idx, dpi::FN_SET_SENSOR_DPI, &params, ReportKind::Long)
+            }
+            other => other,
+        }
     })?;
     Ok(target)
 }
