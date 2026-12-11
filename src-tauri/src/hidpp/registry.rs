@@ -96,6 +96,7 @@ pub static KNOWN_DEVICES: &[KnownDevice] = &[
     dev(0xc095, "G502 X PLUS", DeviceKind::Mouse),
     dev(0xc097, "G502 X", DeviceKind::Mouse),
     dev(0xc098, "G502 X LIGHTSPEED", DeviceKind::Mouse),
+    dev(0xc099, "G502 X", DeviceKind::Mouse),
     dev(0xc09b, "PRO X SUPERLIGHT 2", DeviceKind::Mouse),
     dev(0x4074, "G305 LIGHTSPEED", DeviceKind::Mouse),
     dev(0x4079, "PRO WIRELESS", DeviceKind::Mouse),

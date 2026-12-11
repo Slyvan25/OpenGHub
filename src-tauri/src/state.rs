@@ -405,6 +405,10 @@ impl DeviceManager {
         inner.with_handle(id, |h| {
             let info = onboard::read_info(h)?;
             let size = info.sector_size as usize;
+            let backup = onboard::backup(h, id, product_id)?;
+            write_backup(&backup)?;
+            // Blank flash (the device runs its ROM profiles): copy them in first.
+            onboard::seed_from_rom(h, &info)?;
             let directory = onboard::parse_directory(&onboard::read_sector(h, 0, size, true)?);
             let profile = directory
                 .iter()
@@ -412,8 +416,6 @@ impl DeviceManager {
                 .ok_or_else(|| Error::other("the device has no enabled onboard profile"))?;
             let sector = directory[profile].sector;
             let macro_sector = onboard::macro_sector_for(&info, profile);
-            let backup = onboard::backup(h, id, product_id)?;
-            write_backup(&backup)?;
             f(h, sector, macro_sector, &info)
         })
     }
@@ -637,6 +639,12 @@ impl DeviceManager {
             let result = inner.with_handle(id, |h| {
                 let info = onboard::read_info(h)?;
                 let size = info.sector_size as usize;
+
+                // Backup before touching flash, every time.
+                let backup = onboard::backup(h, id, product_id)?;
+                write_backup(&backup)?;
+                onboard::seed_from_rom(h, &info)?;
+
                 let directory = onboard::parse_directory(&onboard::read_sector(h, 0, size, true)?);
                 let profile = directory
                     .iter()
@@ -644,10 +652,6 @@ impl DeviceManager {
                     .ok_or_else(|| Error::other("the device has no enabled onboard profile"))?;
                 let sector = directory[profile].sector;
                 let macro_sector = onboard::macro_sector_for(&info, profile);
-
-                // Backup before touching flash, every time.
-                let backup = onboard::backup(h, id, product_id)?;
-                write_backup(&backup)?;
 
                 // The whole table is written every time: assigned buttons get
                 // their descriptor, every other button its factory default.
@@ -1102,11 +1106,12 @@ impl DeviceManager {
         inner.with_handle(id, |h| {
             let info = onboard::read_info(h)?;
             let size = info.sector_size as usize;
-            let directory = onboard::parse_directory(&onboard::read_sector(h, 0, size, true)?);
+            // Factory (ROM) profiles until anything has been written.
+            let (directory, rom) = onboard::active_directory(h, &info)?;
 
             let mut profiles = Vec::new();
             for entry in directory.iter().filter(|e| e.enabled) {
-                let raw = onboard::read_sector(h, entry.sector, size, true)?;
+                let raw = onboard::read_sector(h, entry.sector, size, !rom)?;
                 profiles.push(onboard::parse_profile(entry.sector, &raw, info.button_count)?);
             }
             Ok((info, profiles))
@@ -1130,6 +1135,7 @@ impl DeviceManager {
         inner.with_handle(id, |h| {
             let info = onboard::read_info(h)?;
             let size = info.sector_size as usize;
+            onboard::seed_from_rom(h, &info)?;
             let directory = onboard::parse_directory(&onboard::read_sector(h, 0, size, true)?);
             let profile = directory
                 .iter()
@@ -1183,7 +1189,7 @@ impl DeviceManager {
         let mut inner = self.inner.lock();
         inner.with_handle(id, |h| {
             let info = onboard::read_info(h)?;
-            let dir = onboard::parse_directory(&onboard::read_sector(h, 0, info.sector_size as usize, true)?);
+            let (dir, _) = onboard::active_directory(h, &info)?;
             let idx = h.feature_index(onboard::ID)?;
             let current = h.call(idx, onboard::FN_GET_CURRENT_PROFILE, &[], ReportKind::Long).map(|p| p.param_u16(0)).ok();
             Ok(dir
@@ -1203,8 +1209,7 @@ impl DeviceManager {
         inner.with_handle(id, |h| {
             let info = onboard::read_info(h)?;
             let size = info.sector_size as usize;
-            let mut dir = onboard::read_sector(h, 0, size, true)?;
-            let entries = onboard::parse_directory(&dir);
+            let (entries, _) = onboard::active_directory(h, &info)?;
             let at = index as usize;
             if at >= entries.len() {
                 return Err(Error::other(format!("slot {} does not exist", index + 1)));
@@ -1213,6 +1218,8 @@ impl DeviceManager {
                 return Err(Error::other("at least one on-board slot has to stay enabled"));
             }
             write_backup(&onboard::backup(h, id, product_id)?)?;
+            onboard::seed_from_rom(h, &info)?;
+            let mut dir = onboard::read_sector(h, 0, size, true)?;
             dir[at * 4 + 2] = enabled as u8;
             onboard::write_sector(h, 0, &dir)
         })
@@ -1237,12 +1244,17 @@ impl DeviceManager {
         inner.with_handle(id, |h| {
             let info = onboard::read_info(h)?;
             let size = info.sector_size as usize;
-            let dir = onboard::parse_directory(&onboard::read_sector(h, 0, size, true)?);
-            let sector = dir
+            let (dir, _) = onboard::active_directory(h, &info)?;
+            if index as usize >= dir.len() {
+                return Err(Error::other(format!("slot {} does not exist", index + 1)));
+            }
+            write_backup(&onboard::backup(h, id, product_id)?)?;
+            onboard::seed_from_rom(h, &info)?;
+            // Seeding puts slot i in sector i + 1, so look it up again.
+            let sector = onboard::parse_directory(&onboard::read_sector(h, 0, size, true)?)
                 .get(index as usize)
                 .map(|e| e.sector)
                 .ok_or_else(|| Error::other(format!("slot {} does not exist", index + 1)))?;
-            write_backup(&onboard::backup(h, id, product_id)?)?;
             if let Some((stages, default, shift, rate)) = &dpi {
                 if !stages.is_empty() {
                     onboard::write_dpi_table(h, sector, stages, *default, *shift, *rate, &info)?;
@@ -1559,37 +1571,24 @@ pub fn factory_buttons(product_ids: &[u16], count: usize) -> Vec<crate::hidpp::o
         product_ids.contains(&pid).then_some(())?;
         Some((stamp.parse().ok()?, pid))
     };
-    let oldest = std::fs::read_dir(&dir)
-        .map(|rd| {
-            rd.flatten()
-                .map(|e| e.path())
-                .filter_map(|p| stamp_of(&p).map(|s| (s, p)))
-                .min_by_key(|(s, _)| s.0)
-                .map(|(_, p)| p)
-        })
-        .ok()
-        .flatten();
-    let Some(oldest) = oldest else {
-        return vec![];
-    };
-    let Ok(text) = std::fs::read_to_string(oldest) else {
-        return vec![];
-    };
-    let Ok(backup) = serde_json::from_str::<onboard::MemoryBackup>(&text) else {
-        return vec![];
-    };
+    let mut backups: Vec<((u64, u16), std::path::PathBuf)> = std::fs::read_dir(&dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter_map(|p| stamp_of(&p).map(|s| (s, p))).collect())
+        .unwrap_or_default();
+    backups.sort_by_key(|(s, _)| s.0);
     let unhex = |h: &str| -> Vec<u8> { (0..h.len()).step_by(2).filter_map(|i| u8::from_str_radix(&h[i..i + 2], 16).ok()).collect() };
-    let Some(dir_sector) = backup.sectors.first() else {
+    // A device still on its ROM profiles (a G502 X out of the box) leaves a
+    // first backup with blank flash and no table; the next one has the table
+    // copied from ROM.
+    let table = |path: &std::path::Path| -> Option<Vec<u8>> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let backup = serde_json::from_str::<onboard::MemoryBackup>(&text).ok()?;
+        let directory = onboard::parse_directory(&unhex(backup.sectors.first()?));
+        let entry = directory.iter().find(|e| e.enabled)?;
+        Some(unhex(backup.sectors.get(entry.sector as usize)?))
+    };
+    let Some(bytes) = backups.iter().find_map(|(_, p)| table(p)) else {
         return vec![];
     };
-    let directory = onboard::parse_directory(&unhex(dir_sector));
-    let Some(entry) = directory.iter().find(|e| e.enabled) else {
-        return vec![];
-    };
-    let Some(profile) = backup.sectors.get(entry.sector as usize) else {
-        return vec![];
-    };
-    let bytes = unhex(profile);
     (0..count)
         .filter_map(|i| {
             let at = BUTTONS_OFFSET + i * 4;
