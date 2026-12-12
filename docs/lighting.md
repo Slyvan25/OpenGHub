@@ -41,7 +41,11 @@ Two things about `0x8070` that cost real debugging time:
   Sending the id `0x0a` gets "invalid argument"; sending `0x03` quietly selects index 3
   (breathing) instead of cycle. OpenGHub reads each zone's effect list and translates.
 - A device running its **onboard profile owns its own LEDs** — `0x8070` writes are accepted and
-  then ignored. OpenGHub switches to host mode via `0x8100` first, as G HUB does. Use
+  then ignored. OpenGHub switches to host mode via `0x8100` first, as G HUB does.
+- Host mode is not enough on its own: `0x8070` also has a software-control switch, `getSwControl`
+  (fn 7) and `setSwControl` (fn 8), Solaar's "LED Control". At `0` the device runs its own effect
+  and a G502 HERO keeps cycling whatever is written. OpenGHub sets `1` before writing, and `0`
+  when the device goes back to onboard mode or the app quits. Use
   `cargo run --example lighting` to dump what a zone actually supports.
 
 ## 0x8071 RGB Effects

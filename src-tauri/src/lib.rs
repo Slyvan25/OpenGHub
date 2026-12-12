@@ -1111,6 +1111,17 @@ fn write_profile_lighting(app: &tauri::AppHandle, device_id: &str, cap: Option<u
         }
         return;
     }
+    // A 0x8070 device in onboard mode shows its profile's LED table, which
+    // `write_profile_to_device` fills; a live write here would take host mode
+    // behind the snapshot's back and leave that table unseen.
+    let onboard = manager.snapshot(device_id).and_then(|s| s.onboard_mode) == Some(true);
+    if onboard
+        && !manager
+            .with_handle(device_id, |h| Ok(h.supports(hidpp::features::lighting::ID_RGB_EFFECTS)))
+            .unwrap_or(false)
+    {
+        return;
+    }
     for (zone, l) in &dp.lighting_zones {
         let Ok(z) = zone.parse::<u8>() else { continue };
         let brightness = cap.map(|c| c.min(l.brightness)).unwrap_or(l.brightness);

@@ -311,6 +311,13 @@ pub mod lighting {
     pub const FN_GET_ZONE_EFFECT_INFO: u8 = 0x02;
     pub const FN_SET_ZONE_EFFECT: u8 = 0x03;
     pub const FN_GET_ZONE_EFFECT: u8 = 0x0e;
+    /// `getSwControl` / `setSwControl` (Solaar's "LED Control"): `0` the
+    /// device runs its own effect, `1` the host's `setZoneEffect` writes show.
+    /// A G502 HERO left at `0` acknowledges every write and keeps cycling.
+    pub const FN_GET_SW_CONTROL: u8 = 0x07;
+    pub const FN_SET_SW_CONTROL: u8 = 0x08;
+    pub const SW_CONTROL_DEVICE: u8 = 0x00;
+    pub const SW_CONTROL_HOST: u8 = 0x01;
 
     /// 0x8071 answers device, zone and effect queries through one `getInfo`
     /// function: `[zone | 0xff, effect | 0xff, 0]`. Its zone reply carries the
@@ -970,6 +977,12 @@ pub fn write_lighting(
         }
     }
 
+    // So do 0x8070 devices: until the host takes the LEDs (Solaar's "LED
+    // Control"), a G502 HERO acknowledges every write and keeps its own cycle.
+    if let LightingApi::ColorLed(idx) = api {
+        set_color_led_sw_control(h, idx, true);
+    }
+
     // 0x8071 devices additionally need the LEDs handed to the host, or they
     // keep running their own effect whatever is written.
     if let LightingApi::Rgb(idx) = api {
@@ -1047,6 +1060,27 @@ pub fn write_lighting(
         }
     }
     Ok(())
+}
+
+/// Gives a 0x8070 device's LEDs to the host (`true`) or back to the device.
+/// Firmware without the function answers with an error, which only means
+/// there is nothing to switch.
+fn set_color_led_sw_control(h: &mut Handle, idx: u8, host: bool) {
+    let want = if host { lighting::SW_CONTROL_HOST } else { lighting::SW_CONTROL_DEVICE };
+    if matches!(h.call(idx, lighting::FN_GET_SW_CONTROL, &[], ReportKind::Long), Ok(p) if p.param(0) == want) {
+        return;
+    }
+    if let Err(e) = h.call(idx, lighting::FN_SET_SW_CONTROL, &[want], ReportKind::Long) {
+        log::debug!("0x8070 software control not set: {e}");
+    }
+}
+
+/// Hands the LEDs of a 0x8070 device back to the device, so its onboard
+/// profile's lighting shows again. Does nothing on other devices.
+pub fn release_color_led_control(h: &mut Handle) {
+    if let Ok(idx) = h.feature_index(lighting::ID_COLOR_LED_EFFECTS) {
+        set_color_led_sw_control(h, idx, false);
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
