@@ -1111,8 +1111,14 @@ fn write_profile_lighting(app: &tauri::AppHandle, device_id: &str, cap: Option<u
         }
         return;
     }
-    for (zone, l) in &dp.lighting_zones {
-        let Ok(z) = zone.parse::<u8>() else { continue };
+    // A wave or a ripple can be one effect for the whole device (set on its
+    // device-level cluster), so the last zone written decides its rate. Write
+    // in a fixed order, the first zone last, rather than in the map's random
+    // order, which made startup pick a different zone's rate now and then.
+    let mut ordered: Vec<(u8, &profiles::LightingSettings)> =
+        dp.lighting_zones.iter().filter_map(|(zone, l)| Some((zone.parse::<u8>().ok()?, l))).collect();
+    ordered.sort_by(|a, b| b.0.cmp(&a.0));
+    for (z, l) in ordered {
         let brightness = cap.map(|c| c.min(l.brightness)).unwrap_or(l.brightness);
         let mut rgb = crate::lightsync::parse_hex(&l.color);
         let fx = match l.effect.as_str() {

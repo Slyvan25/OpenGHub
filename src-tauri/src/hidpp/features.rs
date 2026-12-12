@@ -360,6 +360,17 @@ pub mod lighting {
     /// Trailing byte of `setZoneEffect`: 0 applies to RAM only (lost on replug),
     /// 1 also writes the device's flash so it survives a power cycle.
     pub const PERSIST_RAM: u8 = 0x00;
+
+    /// Effect rates, as the Lighting page's sliders offer them (G HUB's
+    /// ranges). The profile keeps one rate per zone, so a rate set for
+    /// another effect (a 20 ms ripple) is clamped rather than sent as a
+    /// wave's period, which made the keyboard run at a speed the page did
+    /// not show.
+    pub const RATE_MIN_MS: u16 = 500;
+    pub const WAVE_RATE_MIN_MS: u16 = 1000;
+    pub const RATE_MAX_MS: u16 = 20000;
+    pub const RIPPLE_RATE_MIN_MS: u16 = 2;
+    pub const RIPPLE_RATE_MAX_MS: u16 = 200;
     pub const PERSIST_RAM_AND_FLASH: u8 = 0x01;
 }
 
@@ -1147,14 +1158,14 @@ impl LightEffect {
             // breathing: { r, g, b, period_be, waveform, intensity, .. }
             LightEffect::Breathing { rate_ms, brightness } => {
                 p[0..3].copy_from_slice(&rgb);
-                p[3..5].copy_from_slice(&rate_ms.to_be_bytes());
+                p[3..5].copy_from_slice(&rate_ms.clamp(lighting::RATE_MIN_MS, lighting::RATE_MAX_MS).to_be_bytes());
                 p[6] = brightness;
                 (lighting::EFFECT_BREATHING, p)
             }
 
             // cycle: { <5 bytes unused>, period_be, intensity, .. }
             LightEffect::Cycle { rate_ms, brightness } => {
-                p[5..7].copy_from_slice(&rate_ms.to_be_bytes());
+                p[5..7].copy_from_slice(&rate_ms.clamp(lighting::RATE_MIN_MS, lighting::RATE_MAX_MS).to_be_bytes());
                 p[7] = brightness;
                 (lighting::EFFECT_CYCLE, p)
             }
@@ -1162,7 +1173,7 @@ impl LightEffect {
             // wave: { <6 unused>, period_lo, direction, intensity, period_hi }
             // (OpenRGB's G915 layout).
             LightEffect::Wave { rate_ms, brightness, direction } => {
-                let [hi, lo] = rate_ms.to_be_bytes();
+                let [hi, lo] = rate_ms.clamp(lighting::WAVE_RATE_MIN_MS, lighting::RATE_MAX_MS).to_be_bytes();
                 p[6] = lo;
                 p[7] = direction;
                 p[8] = brightness;
@@ -1173,14 +1184,14 @@ impl LightEffect {
             // ripple: { r, g, b, <2 unused>, period_ms }
             LightEffect::Ripple { rate_ms } => {
                 p[0..3].copy_from_slice(&rgb);
-                p[5] = rate_ms.clamp(2, 255) as u8;
+                p[5] = rate_ms.clamp(lighting::RIPPLE_RATE_MIN_MS, lighting::RIPPLE_RATE_MAX_MS) as u8;
                 (lighting::EFFECT_RIPPLE, p)
             }
 
             // cycle_s: { _, saturation, <4 unused>, period_be, intensity, .. }
             LightEffect::CycleS { rate_ms, brightness, saturation } => {
                 p[1] = saturation;
-                p[6..8].copy_from_slice(&rate_ms.to_be_bytes());
+                p[6..8].copy_from_slice(&rate_ms.clamp(lighting::RATE_MIN_MS, lighting::RATE_MAX_MS).to_be_bytes());
                 p[8] = brightness;
                 (lighting::EFFECT_CYCLE_S, p)
             }
@@ -1188,7 +1199,7 @@ impl LightEffect {
             // wave_s: { _, saturation, <4 unused>, period_be, intensity, direction }
             LightEffect::WaveS { rate_ms, brightness, direction, saturation } => {
                 p[1] = saturation;
-                p[6..8].copy_from_slice(&rate_ms.to_be_bytes());
+                p[6..8].copy_from_slice(&rate_ms.clamp(lighting::WAVE_RATE_MIN_MS, lighting::RATE_MAX_MS).to_be_bytes());
                 p[8] = brightness;
                 p[9] = direction;
                 (lighting::EFFECT_WAVE_S, p)
@@ -1198,7 +1209,7 @@ impl LightEffect {
             LightEffect::RippleS { rate_ms, saturation } => {
                 p[0..3].copy_from_slice(&rgb);
                 p[3] = saturation;
-                p[6..8].copy_from_slice(&rate_ms.clamp(2, 200).to_be_bytes());
+                p[6..8].copy_from_slice(&rate_ms.clamp(lighting::RIPPLE_RATE_MIN_MS, lighting::RIPPLE_RATE_MAX_MS).to_be_bytes());
                 (lighting::EFFECT_RIPPLE_S, p)
             }
         }
@@ -1233,6 +1244,19 @@ mod tests {
         let (i, _) = pick_effect(LightEffect::Wave { rate_ms: 5000, brightness: 100, direction: 1 }, [0; 3], &[0x0c, 0x13, 0x16, 0x17, 0x18, 0x19]).unwrap();
         assert_eq!(i, 2);
         assert!(pick_effect(LightEffect::Fixed, [0; 3], &[0x0c, 0x16]).is_none());
+    }
+
+    #[test]
+    fn rates_are_clamped_to_the_effects_range() {
+        // A ripple's 20 ms left on the zone must not become a 20 ms wave.
+        let (_, p) = LightEffect::Wave { rate_ms: 20, brightness: 100, direction: 1 }.encode([0; 3]);
+        assert_eq!(u16::from_be_bytes([p[9], p[6]]), 1000);
+        let (_, p) = LightEffect::Cycle { rate_ms: 20, brightness: 100 }.encode([0; 3]);
+        assert_eq!(u16::from_be_bytes([p[5], p[6]]), 500);
+        let (_, p) = LightEffect::Ripple { rate_ms: 5000 }.encode([0; 3]);
+        assert_eq!(p[5], 200);
+        let (_, p) = LightEffect::Cycle { rate_ms: 5000, brightness: 100 }.encode([0; 3]);
+        assert_eq!(u16::from_be_bytes([p[5], p[6]]), 5000);
     }
 
     #[test]
