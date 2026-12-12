@@ -442,6 +442,9 @@ impl DeviceManager {
                 let _ = features::set_spy(h, false);
                 let _ = features::write_remapping(h, &table);
             }
+            if on {
+                features::release_color_led_control(h);
+            }
             features::write_onboard_mode(h, if on { features::onboard::MODE_ONBOARD } else { features::onboard::MODE_HOST })
         })?;
         if on {
@@ -849,6 +852,9 @@ impl DeviceManager {
                 if let Ok(idx) = h.feature_index(features::gkeys::ID) {
                     let _ = h.call(idx, features::gkeys::FN_SOFTWARE_CONTROL, &[0x00], ReportKind::Long);
                 }
+                // The onboard profile's lighting only shows once the LEDs are
+                // the device's again.
+                features::release_color_led_control(h);
                 if h.supports(features::onboard::ID) {
                     let _ = features::write_onboard_mode(h, features::onboard::MODE_ONBOARD);
                 }
