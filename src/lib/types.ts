@@ -237,6 +237,8 @@ export interface LightingSettings {
   software?: SoftwareEffect | null;
   /** Colour wave direction code (1 = horizontal). */
   direction?: number | null;
+  /** The rate last set for each timed effect on this zone; `rateMs` is the one in use. */
+  rates?: Partial<Record<LightEffectName, number>>;
 }
 
 export interface Assignment {

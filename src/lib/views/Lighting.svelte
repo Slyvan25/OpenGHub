@@ -35,6 +35,11 @@
     0x0a: "breathing",
     0x04: "wave",
     0x0b: "ripple",
+    // Saturation forms on newer keyboards (G316 X 98); the backend picks
+    // whichever form the zone has.
+    0x15: "cycle",
+    0x16: "wave",
+    0x17: "ripple",
   };
 
   /**
@@ -119,7 +124,8 @@
   const available = $derived([
     ...(zoneInfo?.effects ?? [0x00, 0x01, 0x03, 0x0a])
       .map((id) => EFFECT_BY_ID[id])
-      .filter((name): name is LightEffectName => !!name),
+      .filter((name): name is LightEffectName => !!name)
+      .filter((name, i, all) => all.indexOf(name) === i),
     ...(keyMap ? (["freestyle", "animation"] as LightEffectName[]) : []),
     ...(keyMap && configStore.active?.applicationId ? (["commands"] as LightEffectName[]) : []),
     ...SOFTWARE,
@@ -258,19 +264,84 @@
     void apply(activeZone);
   }
 
+  const RIPPLE_DEFAULT_MS = 20;
+  /**
+   * Keyboards with the saturation ripple (0x17, the G316 X 98) light the
+   * whole keyboard in the chosen colour and ripple over it; the classic one
+   * (0x0b) ripples in the colour over dark keys.
+   */
+  const rippleOnBackground = $derived(zones.some((z) => z.effects.includes(0x17)));
+
+  /** The rate sliders' ranges and the rate each effect starts at: `[min, max, default]`. */
+  const RATE_RANGE: Partial<Record<LightEffectName, [number, number, number]>> = {
+    breathing: [500, 20000, 5000],
+    cycle: [500, 20000, 5000],
+    wave: [1000, 20000, 5000],
+    ripple: [2, 200, RIPPLE_DEFAULT_MS],
+  };
+
+  /**
+   * A wave or a ripple is one picture across the device (newer keyboards take
+   * it once, on the device-level cluster), so every zone running it shares
+   * one rate: otherwise whichever zone was written last set the speed.
+   */
+  const deviceWide = (e: LightEffectName) => e === "wave" || e === "ripple";
+
+  /**
+   * A zone switched to `effect`. Each effect keeps the rate it was last given
+   * on the zone, instead of inheriting the previous effect's: a 20 ms ripple
+   * became a 20 ms wave, faster than the slider showed. A wave or a ripple
+   * already running on another zone of `all` brings its rate along.
+   */
+  function withEffect(key: string, l: LightingSettings, effect: LightEffectName, all: Record<string, LightingSettings>): LightingSettings {
+    const rates = { ...(l.rates ?? {}) };
+    if (RATE_RANGE[l.effect]) rates[l.effect] = l.rateMs;
+    const range = RATE_RANGE[effect];
+    if (!range) return { ...l, effect, rates };
+    const peer = deviceWide(effect) ? Object.entries(all).find(([z, o]) => z !== key && o.effect === effect)?.[1] : undefined;
+    let rateMs = peer?.rateMs ?? rates[effect] ?? l.rateMs;
+    if (rateMs < range[0] || rateMs > range[1]) rateMs = range[2];
+    const direction = peer && effect === "wave" ? { direction: peer.direction } : {};
+    return { ...l, effect, rateMs, rates, ...direction };
+  }
+
+  /** The rate slider was let go: wave and ripple zones follow, then all are written. */
+  function applyRate() {
+    const { effect, rateMs } = current;
+    const peers = deviceWide(effect)
+      ? zones.filter((z) => z.index !== activeZone && byZone[String(z.index)]?.effect === effect)
+      : [];
+    if (peers.length) {
+      byZone = {
+        ...byZone,
+        ...Object.fromEntries(peers.map((z) => [String(z.index), { ...byZone[String(z.index)], rateMs }])),
+      };
+    }
+    for (const z of peers) void apply(z.index);
+    void apply(activeZone);
+  }
+
   /** Freestyle is keyboard-wide: choosing it, or leaving it, moves every zone. */
   function setEffect(effect: LightEffectName) {
     const wide = (e: LightEffectName) => e === "freestyle" || e === "animation" || e === "commands";
     const wasWide = wide(current.effect);
     if (wide(effect) || wasWide) {
-      byZone = Object.fromEntries(Object.entries(byZone).map(([z, l]) => [z, { ...l, effect }]));
+      // Zone by zone, so the second zone onto a wave takes the first one's rate.
+      const next: Record<string, LightingSettings> = { ...byZone };
+      for (const [z, l] of Object.entries(byZone)) next[z] = withEffect(z, l, effect, next);
+      byZone = next;
       if (!wide(effect)) {
-        // Every zone gets the new effect, not only the one in view.
-        void Promise.all(zones.map((z) => apply(z.index)));
+        // Reapplying the profile stops the animation OpenGHub was playing on
+        // the keys; then every zone gets the new effect, not only the one in view.
+        void persist()
+          .then(() => api.reapplyLighting())
+          .then(() => Promise.all(zones.map((z) => apply(z.index))))
+          .catch((e) => ui.toast(api.errorMessage(e), "error"));
         return;
       }
     } else {
-      update({ effect });
+      const key = String(activeZone);
+      byZone = { ...byZone, [key]: withEffect(key, current, effect, byZone) };
     }
     void apply(activeZone);
   }
@@ -622,7 +693,7 @@
 
       {#if current.effect === "fixed" || current.effect === "breathing" || current.effect === "ripple" || current.effect === "freestyle" || current.effect === "animation" || current.effect === "commands"}
         <div class="field">
-          <span class="label">Colour</span>
+          <span class="label">{current.effect === "ripple" && rippleOnBackground ? "Background" : "Colour"}</span>
           <ColorWheel
             value={current.color}
             {swatches}
@@ -644,7 +715,7 @@
           label="Effect rate"
           suffix="ms"
           oninput={(v) => update({ rateMs: v })}
-          onchange={() => apply(activeZone)}
+          onchange={applyRate}
         />
       {/if}
 
@@ -677,7 +748,7 @@
           label="Ripple rate"
           suffix="ms"
           oninput={(v) => update({ rateMs: v })}
-          onchange={() => apply(activeZone)}
+          onchange={applyRate}
         />
       {/if}
 

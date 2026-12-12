@@ -318,6 +318,9 @@ pub mod lighting {
     pub const ID_RGB_EFFECTS: u16 = 0x8071;
     pub const FN_RGB_GET_INFO: u8 = 0x00;
     pub const FN_RGB_SET_CLUSTER_EFFECT: u8 = 0x01;
+    /// The cluster index that addresses the device as a whole, for its
+    /// device-level effects.
+    pub const DEVICE_ZONE: u8 = 0xff;
     pub const FN_RGB_SW_CONTROL: u8 = 0x05;
     /// `manageSwControl` set: `[1, flags, events]`. Flags `0x03` hands both
     /// the RGB and the power management to the host. The events byte matters
@@ -344,6 +347,12 @@ pub mod lighting {
     pub const EFFECT_WAVE: u8 = 0x04;
     /// Keyboards: colour spreading from each pressed key (G HUB's RIPPLE).
     pub const EFFECT_RIPPLE: u8 = 0x0b;
+    /// Newer devices (G316 X 98) offer cycle, wave and ripple only in a form
+    /// with a saturation byte — G HUB's COLOR_CYCLE_S, COLORWAVE_S, RIPPLE_S.
+    /// Layouts as Solaar documents them from USB captures.
+    pub const EFFECT_CYCLE_S: u8 = 0x15;
+    pub const EFFECT_WAVE_S: u8 = 0x16;
+    pub const EFFECT_RIPPLE_S: u8 = 0x17;
 
     /// Passed as the zone index to mean "every zone on the device".
     pub const ALL_ZONES: u8 = 0xff;
@@ -351,6 +360,17 @@ pub mod lighting {
     /// Trailing byte of `setZoneEffect`: 0 applies to RAM only (lost on replug),
     /// 1 also writes the device's flash so it survives a power cycle.
     pub const PERSIST_RAM: u8 = 0x00;
+
+    /// Effect rates, as the Lighting page's sliders offer them (G HUB's
+    /// ranges). The profile keeps one rate per zone, so a rate set for
+    /// another effect (a 20 ms ripple) is clamped rather than sent as a
+    /// wave's period, which made the keyboard run at a speed the page did
+    /// not show.
+    pub const RATE_MIN_MS: u16 = 500;
+    pub const WAVE_RATE_MIN_MS: u16 = 1000;
+    pub const RATE_MAX_MS: u16 = 20000;
+    pub const RIPPLE_RATE_MIN_MS: u16 = 2;
+    pub const RIPPLE_RATE_MAX_MS: u16 = 200;
     pub const PERSIST_RAM_AND_FLASH: u8 = 0x01;
 }
 
@@ -999,6 +1019,24 @@ pub fn write_lighting(
         }
     }
 
+    // A wave or a ripple is one picture across the whole device. Newer
+    // keyboards (G316 X 98) list them among device-level effects, set on zone
+    // 0xff, and that is what G HUB sends (seen in USB captures). Run per zone
+    // instead, the keys' wave briefly shows stray colours on a few keys (Esc,
+    // Q, A), and the ripple's colour is not the background G HUB shows.
+    if let (LightingApi::Rgb(idx), LightEffect::Wave { .. } | LightEffect::Ripple { .. }) = (api, effect) {
+        let supported = device_effects(h).unwrap_or_default();
+        if let Some((effect_index, union)) = pick_effect(effect, rgb, &supported) {
+            let mut params = [0u8; 13];
+            params[0] = lighting::DEVICE_ZONE;
+            params[1] = effect_index;
+            params[2..12].copy_from_slice(&union);
+            params[12] = lighting::PERSIST_RAM_AND_FLASH;
+            h.call(idx, lighting::FN_RGB_SET_CLUSTER_EFFECT, &params, ReportKind::Long)?;
+            return Ok(());
+        }
+    }
+
     let zones: Vec<u8> = if zone == lighting::ALL_ZONES {
         let count = lighting_zone_count(h)?;
         if count == 0 {
@@ -1009,23 +1047,23 @@ pub fn write_lighting(
         vec![zone]
     };
 
-    let (effect_id, union) = effect.encode(rgb);
-
     for z in zones {
         // The zone's effect list is ordered, so its position *is* the index the
         // device wants. This also rejects unsupported effects with a message
         // that says which ones exist, rather than a bare "invalid argument".
         let supported = zone_effects(h, z)?;
-        let Some(effect_index) = supported.iter().position(|id| *id == effect_id) else {
+        let Some((effect_index, union)) = pick_effect(effect, rgb, &supported) else {
             return Err(Error::other(format!(
-                "zone {z} does not support effect {effect_id:#04x} (supports {})",
+                "zone {z} does not support effect {:#04x} (supports {})",
+                effect.encode(rgb).0,
                 supported.iter().map(|e| format!("{e:#04x}")).collect::<Vec<_>>().join(", ")
             )));
         };
+        let effect_id = supported[effect_index as usize];
 
         let mut params = [0u8; 13];
         params[0] = z;
-        params[1] = effect_index as u8;
+        params[1] = effect_index;
         params[2..12].copy_from_slice(&union);
         params[12] =
             if persist { lighting::PERSIST_RAM_AND_FLASH } else { lighting::PERSIST_RAM };
@@ -1049,6 +1087,27 @@ pub fn write_lighting(
     Ok(())
 }
 
+/// The index of `effect` in an advertised effect list, and its union. A list
+/// without the classic cycle / wave / ripple may have the saturation form of
+/// it instead.
+fn pick_effect(effect: LightEffect, rgb: [u8; 3], supported: &[u8]) -> Option<(u8, [u8; 10])> {
+    let find = |(id, u): (u8, [u8; 10])| supported.iter().position(|s| *s == id).map(|i| (i as u8, u));
+    find(effect.encode(rgb)).or_else(|| effect.saturated().and_then(|e| find(e.encode(rgb))))
+}
+
+/// The device-level effects of a 0x8071 device (set on zone 0xff), from
+/// `getInfo [0xff, index, 0]`. A G316 X 98 lists `0x0c 0x13 0x16 0x17 0x18 0x19`.
+pub fn device_effects(h: &mut Handle) -> Result<Vec<u8>> {
+    let idx = h.feature_index(lighting::ID_RGB_EFFECTS)?;
+    let info = h.call(idx, lighting::FN_RGB_GET_INFO, &[0xff, 0xff, 0x00], ReportKind::Long)?;
+    let count = info.param(7).min(16);
+    let mut effects = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        effects.push(h.call(idx, lighting::FN_RGB_GET_INFO, &[0xff, i, 0x00], ReportKind::Long)?.param(3));
+    }
+    Ok(effects)
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LightEffect {
@@ -1062,9 +1121,26 @@ pub enum LightEffect {
     Wave { rate_ms: u16, brightness: u8, direction: u8 },
     /// Ripple from each key press in the given colour; `rate_ms` 2-200.
     Ripple { rate_ms: u16 },
+    /// The saturation forms (`0x15`-`0x17`); `saturation` 0-255.
+    CycleS { rate_ms: u16, brightness: u8, saturation: u8 },
+    WaveS { rate_ms: u16, brightness: u8, direction: u8, saturation: u8 },
+    RippleS { rate_ms: u16, saturation: u8 },
 }
 
 impl LightEffect {
+    /// The saturation form of cycle, wave and ripple, at full saturation as
+    /// G HUB sets it by default.
+    pub fn saturated(self) -> Option<LightEffect> {
+        match self {
+            LightEffect::Cycle { rate_ms, brightness } => Some(LightEffect::CycleS { rate_ms, brightness, saturation: 255 }),
+            LightEffect::Wave { rate_ms, brightness, direction } => {
+                Some(LightEffect::WaveS { rate_ms, brightness, direction, saturation: 255 })
+            }
+            LightEffect::Ripple { rate_ms } => Some(LightEffect::RippleS { rate_ms, saturation: 255 }),
+            _ => None,
+        }
+    }
+
     /// Returns `(effect_id, 10-byte union)`. The id is translated to the zone's
     /// local index by [`write_lighting`]; the union offsets follow the
     /// `hidpp20_internal_led` layout, starting right after the index byte.
@@ -1082,14 +1158,14 @@ impl LightEffect {
             // breathing: { r, g, b, period_be, waveform, intensity, .. }
             LightEffect::Breathing { rate_ms, brightness } => {
                 p[0..3].copy_from_slice(&rgb);
-                p[3..5].copy_from_slice(&rate_ms.to_be_bytes());
+                p[3..5].copy_from_slice(&rate_ms.clamp(lighting::RATE_MIN_MS, lighting::RATE_MAX_MS).to_be_bytes());
                 p[6] = brightness;
                 (lighting::EFFECT_BREATHING, p)
             }
 
             // cycle: { <5 bytes unused>, period_be, intensity, .. }
             LightEffect::Cycle { rate_ms, brightness } => {
-                p[5..7].copy_from_slice(&rate_ms.to_be_bytes());
+                p[5..7].copy_from_slice(&rate_ms.clamp(lighting::RATE_MIN_MS, lighting::RATE_MAX_MS).to_be_bytes());
                 p[7] = brightness;
                 (lighting::EFFECT_CYCLE, p)
             }
@@ -1097,7 +1173,7 @@ impl LightEffect {
             // wave: { <6 unused>, period_lo, direction, intensity, period_hi }
             // (OpenRGB's G915 layout).
             LightEffect::Wave { rate_ms, brightness, direction } => {
-                let [hi, lo] = rate_ms.to_be_bytes();
+                let [hi, lo] = rate_ms.clamp(lighting::WAVE_RATE_MIN_MS, lighting::RATE_MAX_MS).to_be_bytes();
                 p[6] = lo;
                 p[7] = direction;
                 p[8] = brightness;
@@ -1108,8 +1184,33 @@ impl LightEffect {
             // ripple: { r, g, b, <2 unused>, period_ms }
             LightEffect::Ripple { rate_ms } => {
                 p[0..3].copy_from_slice(&rgb);
-                p[5] = rate_ms.clamp(2, 255) as u8;
+                p[5] = rate_ms.clamp(lighting::RIPPLE_RATE_MIN_MS, lighting::RIPPLE_RATE_MAX_MS) as u8;
                 (lighting::EFFECT_RIPPLE, p)
+            }
+
+            // cycle_s: { _, saturation, <4 unused>, period_be, intensity, .. }
+            LightEffect::CycleS { rate_ms, brightness, saturation } => {
+                p[1] = saturation;
+                p[6..8].copy_from_slice(&rate_ms.clamp(lighting::RATE_MIN_MS, lighting::RATE_MAX_MS).to_be_bytes());
+                p[8] = brightness;
+                (lighting::EFFECT_CYCLE_S, p)
+            }
+
+            // wave_s: { _, saturation, <4 unused>, period_be, intensity, direction }
+            LightEffect::WaveS { rate_ms, brightness, direction, saturation } => {
+                p[1] = saturation;
+                p[6..8].copy_from_slice(&rate_ms.clamp(lighting::WAVE_RATE_MIN_MS, lighting::RATE_MAX_MS).to_be_bytes());
+                p[8] = brightness;
+                p[9] = direction;
+                (lighting::EFFECT_WAVE_S, p)
+            }
+
+            // ripple_s: { r, g, b, saturation, <2 unused>, period_be, .. }
+            LightEffect::RippleS { rate_ms, saturation } => {
+                p[0..3].copy_from_slice(&rgb);
+                p[3] = saturation;
+                p[6..8].copy_from_slice(&rate_ms.clamp(lighting::RIPPLE_RATE_MIN_MS, lighting::RIPPLE_RATE_MAX_MS).to_be_bytes());
+                (lighting::EFFECT_RIPPLE_S, p)
             }
         }
     }
@@ -1125,6 +1226,37 @@ mod tests {
         raw.extend_from_slice(params);
         raw.resize(super::super::LONG_LEN, 0);
         Packet::parse(&raw).unwrap()
+    }
+
+    #[test]
+    fn saturated_effects_follow_the_captured_layouts() {
+        let (id, p) = LightEffect::Wave { rate_ms: 4000, brightness: 100, direction: 1 }.saturated().unwrap().encode([0; 3]);
+        assert_eq!(id, 0x16);
+        assert_eq!(p, [0, 255, 0, 0, 0, 0, 0x0f, 0xa0, 100, 1]);
+        let (id, p) = LightEffect::Cycle { rate_ms: 5000, brightness: 80 }.saturated().unwrap().encode([0; 3]);
+        assert_eq!(id, 0x15);
+        assert_eq!(p, [0, 255, 0, 0, 0, 0, 0x13, 0x88, 80, 0]);
+        let (id, p) = LightEffect::Ripple { rate_ms: 20 }.saturated().unwrap().encode([1, 2, 3]);
+        assert_eq!(id, 0x17);
+        assert_eq!(p, [1, 2, 3, 255, 0, 0, 0, 20, 0, 0]);
+        assert!(LightEffect::Fixed.saturated().is_none());
+        // The G316's device-level list: wave_s is index 2, as G HUB sends it.
+        let (i, _) = pick_effect(LightEffect::Wave { rate_ms: 5000, brightness: 100, direction: 1 }, [0; 3], &[0x0c, 0x13, 0x16, 0x17, 0x18, 0x19]).unwrap();
+        assert_eq!(i, 2);
+        assert!(pick_effect(LightEffect::Fixed, [0; 3], &[0x0c, 0x16]).is_none());
+    }
+
+    #[test]
+    fn rates_are_clamped_to_the_effects_range() {
+        // A ripple's 20 ms left on the zone must not become a 20 ms wave.
+        let (_, p) = LightEffect::Wave { rate_ms: 20, brightness: 100, direction: 1 }.encode([0; 3]);
+        assert_eq!(u16::from_be_bytes([p[9], p[6]]), 1000);
+        let (_, p) = LightEffect::Cycle { rate_ms: 20, brightness: 100 }.encode([0; 3]);
+        assert_eq!(u16::from_be_bytes([p[5], p[6]]), 500);
+        let (_, p) = LightEffect::Ripple { rate_ms: 5000 }.encode([0; 3]);
+        assert_eq!(p[5], 200);
+        let (_, p) = LightEffect::Cycle { rate_ms: 5000, brightness: 100 }.encode([0; 3]);
+        assert_eq!(u16::from_be_bytes([p[5], p[6]]), 5000);
     }
 
     #[test]

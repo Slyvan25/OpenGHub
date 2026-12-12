@@ -29,6 +29,11 @@ pub struct LightingSettings {
     /// Colour wave direction code (1 = horizontal).
     #[serde(default)]
     pub direction: Option<u8>,
+    /// The rate last set for each timed effect on this zone, so switching
+    /// effects brings each one back at its own speed. Kept by the Lighting
+    /// page; `rate_ms` is the one in use.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub rates: std::collections::HashMap<String, u16>,
 }
 
 impl Default for LightingSettings {
@@ -40,6 +45,7 @@ impl Default for LightingSettings {
             rate_ms: 5000,
             software: None,
             direction: None,
+            rates: Default::default(),
         }
     }
 }
